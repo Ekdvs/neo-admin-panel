@@ -1,6 +1,7 @@
+
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -12,6 +13,8 @@ import {
   Package,
   Trash2,
   Wallet,
+  X,
+  Plus,
 } from "lucide-react";
 
 import {
@@ -49,7 +52,6 @@ import { Textarea } from "@/components/ui/textarea";
 type FormValues = {
   sku: string;
   name: string;
-  altName: string;
   description: string;
   brand: string;
   model: string;
@@ -58,19 +60,19 @@ type FormValues = {
   stock: string;
 };
 
-// Existing media rows from the DB. `id` is the DB row id (NOT an S3 key).
 type ExistingMedia = {
   id: string;
-  url: string; // presigned URL for display
+  url: string;
   type: "IMAGE" | "VIDEO";
 };
 
-type FieldErrors = Partial<Record<keyof FormValues, string>>;
+type FieldErrors = Partial<
+  Record<keyof FormValues | "altName" | "media", string>
+>;
 
 const INITIAL_VALUES: FormValues = {
   sku: "",
   name: "",
-  altName: "",
   description: "",
   brand: "",
   model: "",
@@ -79,51 +81,82 @@ const INITIAL_VALUES: FormValues = {
   stock: "0",
 };
 
-const parseAltNames = (value: string) =>
-  value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+// Remove duplicate alternative names
+const normalizeAltNames = (names: string[]) => {
+  const seen = new Set<string>();
 
-const validate = (values: FormValues): FieldErrors => {
+  return names
+    .map((name) => name.trim())
+    .filter((name) => {
+      if (!name) return false;
+
+      const normalized = name.toLowerCase();
+
+      if (seen.has(normalized)) return false;
+
+      seen.add(normalized);
+      return true;
+    });
+};
+
+const validate = (
+  values: FormValues,
+  altNames: string[],
+): FieldErrors => {
   const errors: FieldErrors = {};
+
   const price = Number(values.price);
   const stock = Number(values.stock);
-  const altNames = parseAltNames(values.altName);
 
-  if (!values.sku.trim()) errors.sku = "SKU is required";
-  else if (values.sku.trim().length > 100) errors.sku = "Max 100 characters";
+  if (!values.sku.trim())
+    errors.sku = "SKU is required";
+  else if (values.sku.trim().length > 100)
+    errors.sku = "Max 100 characters";
 
   if (values.name.trim().length < 3)
     errors.name = "Product name must be at least 3 characters";
-  else if (values.name.trim().length > 200) errors.name = "Max 200 characters";
+  else if (values.name.trim().length > 200)
+    errors.name = "Max 200 characters";
 
-  if (altNames.length > 10) errors.altName = "Maximum 10 alternative names";
-  else if (altNames.some((n) => n.length > 200))
+  if (altNames.length > 10)
+    errors.altName = "Maximum 10 alternative names";
+  else if (altNames.some((name) => name.length > 200))
     errors.altName = "Each name must be under 200 characters";
 
   if (values.description.trim().length > 1000)
     errors.description = "Max 1000 characters";
 
-  if (values.brand.trim().length > 100) errors.brand = "Max 100 characters";
-  if (values.model.trim().length > 100) errors.model = "Max 100 characters";
+  if (values.brand.trim().length > 100)
+    errors.brand = "Max 100 characters";
+
+  if (values.model.trim().length > 100)
+    errors.model = "Max 100 characters";
 
   if (!values.price.trim() || !Number.isFinite(price) || price <= 0)
     errors.price = "Enter a valid price greater than 0";
-  else if (price > 1_000_000) errors.price = "Price cannot exceed 1,000,000";
+  else if (price > 1_000_000)
+    errors.price = "Price cannot exceed 1,000,000";
 
   if (
     values.stock.trim() === "" ||
     !Number.isInteger(stock) ||
     stock < 0 ||
     stock > 1_000_000
-  )
+  ) {
     errors.stock = "Enter a whole number between 0 and 1,000,000";
+  }
 
   if (values.compareAtPrice.trim() !== "") {
     const compare = Number(values.compareAtPrice);
-    if (!Number.isFinite(compare) || compare <= price)
-      errors.compareAtPrice = "Must be greater than the selling price";
+
+    if (
+      !Number.isFinite(compare) ||
+      compare <= 0 ||
+      compare <= price
+    ) {
+      errors.compareAtPrice =
+        "Must be greater than the selling price";
+    }
   }
 
   return errors;
@@ -140,23 +173,30 @@ const getBackendFieldErrors = (error: unknown): FieldErrors => {
   if (!raw || typeof raw !== "object") return {};
 
   const result: FieldErrors = {};
+
   for (const [key, messages] of Object.entries(raw)) {
     if (Array.isArray(messages) && messages[0]) {
       result[key as keyof FieldErrors] = messages[0];
     }
   }
+
   return result;
 };
 
 const getErrorMessage = (error: unknown): string => {
   if (axios.isAxiosError(error)) {
-    if (error.code === "ECONNABORTED") return "Request timed out. Try again.";
+    if (error.code === "ECONNABORTED")
+      return "Request timed out. Try again.";
+
     return error.response?.data?.message || error.message;
   }
+
   if (error instanceof Error) return error.message;
+
   return "Failed to update product. Please try again.";
 };
 
+// Reusable field wrapper
 const Field = ({
   id,
   label,
@@ -179,7 +219,9 @@ const Field = ({
       {label}
       {required && <span className="text-destructive"> *</span>}
     </Label>
+
     {children}
+
     {error ? (
       <p className="text-xs text-destructive">{error}</p>
     ) : hint ? (
@@ -193,6 +235,10 @@ const EditProductForm = ({ productId }: { productId: string }) => {
 
   const [values, setValues] = useState<FormValues>(INITIAL_VALUES);
   const [status, setStatus] = useState<ProductStatus>("ACTIVE");
+
+  // Alternative names array
+  const [altNames, setAltNames] = useState<string[]>([]);
+  const [altNameInput, setAltNameInput] = useState("");
 
   const [existingMedia, setExistingMedia] = useState<ExistingMedia[]>([]);
   const [newMedia, setNewMedia] = useState<MediaItem[]>([]);
@@ -209,28 +255,46 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     const loadProduct = async () => {
       try {
         setFetching(true);
+
         const product: Product = await getProductById(productId);
+
         if (!active) return;
 
         setValues({
           sku: product.sku ?? "",
           name: product.name ?? "",
-          altName: (product.altName ?? []).join(", "),
           description: product.description ?? "",
           brand: product.brand ?? "",
           model: product.model ?? "",
           price: String(product.price ?? ""),
           compareAtPrice:
-            product.compareAtPrice != null ? String(product.compareAtPrice) : "",
+            product.compareAtPrice != null
+              ? String(product.compareAtPrice)
+              : "",
           stock: String(product.stock ?? 0),
         });
 
-        setStatus(product.status === "DELETED" ? "INACTIVE" : product.status);
+        // Load existing alternative names into array
+        setAltNames(
+          normalizeAltNames(product.altName ?? []),
+        );
+
+        setAltNameInput("");
+
+        setStatus(
+          product.status === "DELETED"
+            ? "INACTIVE"
+            : product.status,
+        );
 
         setExistingMedia(
           [...(product.media ?? [])]
             .sort((a, b) => a.sortOrder - b.sortOrder)
-            .map((item) => ({ id: item.id, url: item.url, type: item.type })),
+            .map((item) => ({
+              id: item.id,
+              url: item.url,
+              type: item.type,
+            })),
         );
       } catch (error) {
         console.error("Load product error:", error);
@@ -241,30 +305,120 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     };
 
     loadProduct();
+
     return () => {
       active = false;
     };
   }, [productId]);
 
+  // Form field handler
   const setField =
     (key: keyof FormValues) =>
-    (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      setValues((prev) => ({ ...prev, [key]: event.target.value }));
-      setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
+    (event: { target: { value: string } }) => {
+      setValues((prev) => ({
+        ...prev,
+        [key]: event.target.value,
+      }));
+
+      setErrors((prev) =>
+        prev[key]
+          ? { ...prev, [key]: undefined }
+          : prev,
+      );
     };
 
-  const removeExistingMedia = (id: string) => {
-    setExistingMedia((prev) => prev.filter((item) => item.id !== id));
+  // Add alternative name
+  const addAltName = () => {
+    const name = altNameInput.trim();
+
+    if (!name) return;
+
+    if (name.length > 200) {
+      setErrors((prev) => ({
+        ...prev,
+        altName: "Each name must be under 200 characters",
+      }));
+      return;
+    }
+
+    if (altNames.length >= 10) {
+      setErrors((prev) => ({
+        ...prev,
+        altName: "Maximum 10 alternative names",
+      }));
+      return;
+    }
+
+    const alreadyExists = altNames.some(
+      (item) => item.toLowerCase() === name.toLowerCase(),
+    );
+
+    if (alreadyExists) {
+      toast.error("This alternative name already exists");
+      return;
+    }
+
+    setAltNames((prev) => [...prev, name]);
+    setAltNameInput("");
+
+    setErrors((prev) => ({
+      ...prev,
+      altName: undefined,
+    }));
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  // Enter key handler
+  const handleAltNameKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addAltName();
+    }
+  };
+
+  // Remove alternative name
+  const removeAltName = (name: string) => {
+    setAltNames((prev) =>
+      prev.filter((item) => item !== name),
+    );
+
+    setErrors((prev) => ({
+      ...prev,
+      altName: undefined,
+    }));
+  };
+
+  // Remove existing media
+  const removeExistingMedia = (id: string) => {
+    setExistingMedia((prev) =>
+      prev.filter((item) => item.id !== id),
+    );
+  };
+
+  // Update product
+  const handleSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
     event.preventDefault();
+
     if (loading || fetching) return;
 
-    const validationErrors = validate(values);
+    // Include pending input if Enter was not pressed
+    const pendingName = altNameInput.trim();
+
+    const finalAltNames = normalizeAltNames(
+      pendingName
+        ? [...altNames, pendingName]
+        : altNames,
+    );
+
+    const validationErrors = validate(values, finalAltNames);
+
     setErrors(validationErrors);
 
     const firstError = Object.values(validationErrors).find(Boolean);
+
     if (firstError) {
       toast.error(firstError);
       return;
@@ -276,7 +430,10 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     }
 
     setLoading(true);
-    setProgress({ phase: "uploading", percent: 0 });
+    setProgress({
+      phase: "uploading",
+      percent: 0,
+    });
 
     try {
       const response = await updateProduct(
@@ -284,36 +441,61 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         {
           sku: values.sku.trim(),
           name: values.name.trim(),
-          altName: parseAltNames(values.altName),
+
+          // Send alternative names as string[]
+          altName: finalAltNames,
+
           description: values.description.trim() || null,
           brand: values.brand.trim() || null,
           model: values.model.trim() || null,
+
           price: Number(values.price),
+
           compareAtPrice: values.compareAtPrice.trim()
             ? Number(values.compareAtPrice)
             : null,
+
           stock: Number(values.stock),
-          status: Number(values.stock) === 0 ? "INACTIVE" : status,
+
+          status:
+            Number(values.stock) === 0
+              ? "INACTIVE"
+              : status,
+
           media: newMedia.map((item) => item.file),
-          existingMedia: existingMedia.map((item) => ({ id: item.id })),
+
+          existingMedia: existingMedia.map((item) => ({
+            id: item.id,
+          })),
         },
         setProgress,
       );
 
       if (!response.success) {
-        throw new Error(response.message || "Product update failed");
+        throw new Error(
+          response.message || "Product update failed",
+        );
       }
 
-      toast.success(response.message || "Product updated successfully!");
+      toast.success(
+        response.message || "Product updated successfully!",
+      );
+
       router.push("/dashboard/products");
       router.refresh();
     } catch (error) {
       console.error("Update product error:", error);
 
       const fieldErrors = getBackendFieldErrors(error);
-      if (Object.keys(fieldErrors).length > 0) setErrors(fieldErrors);
 
-      toast.error(getErrorMessage(error), { duration: 5000 });
+      if (Object.keys(fieldErrors).length > 0) {
+        setErrors(fieldErrors);
+      }
+
+      toast.error(getErrorMessage(error), {
+        duration: 5000,
+      });
+
       setLoading(false);
       setProgress(null);
     }
@@ -328,6 +510,7 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     return (
       <div className="flex min-h-64 items-center justify-center gap-3">
         <Loader2 className="size-6 animate-spin text-primary" />
+
         <p className="text-sm text-muted-foreground">
           Loading product information…
         </p>
@@ -338,7 +521,11 @@ const EditProductForm = ({ productId }: { productId: string }) => {
   const totalMedia = existingMedia.length + newMedia.length;
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
+    <form
+      onSubmit={handleSubmit}
+      noValidate
+      className="flex flex-col gap-6"
+    >
       {/* BASIC INFORMATION */}
       <Card className="border shadow-sm">
         <CardHeader>
@@ -346,8 +533,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Package className="h-5 w-5" />
             </div>
+
             <div>
-              <CardTitle className="text-lg">Basic Information</CardTitle>
+              <CardTitle className="text-lg">
+                Basic Information
+              </CardTitle>
+
               <CardDescription>
                 Update product identification and details.
               </CardDescription>
@@ -358,7 +549,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         <Separator />
 
         <CardContent className="grid grid-cols-1 gap-5 pt-6 md:grid-cols-2">
-          <Field id="sku" label="SKU" required error={errors.sku}>
+          <Field
+            id="sku"
+            label="SKU"
+            required
+            error={errors.sku}
+          >
             <Input
               id="sku"
               value={values.sku}
@@ -368,7 +564,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             />
           </Field>
 
-          <Field id="name" label="Product Name" required error={errors.name}>
+          <Field
+            id="name"
+            label="Product Name"
+            required
+            error={errors.name}
+          >
             <Input
               id="name"
               value={values.name}
@@ -378,21 +579,73 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             />
           </Field>
 
+          {/* ALTERNATIVE NAMES */}
           <Field
             id="altName"
             label="Alternative Names"
             error={errors.altName}
-            hint="Separate names with commas."
+            hint="Type a name and press Enter or click Add. Maximum 10 names."
             className="md:col-span-2"
           >
-            <Input
-              id="altName"
-              value={values.altName}
-              onChange={setField("altName")}
-              placeholder="Name 1, Name 2, Name 3"
-              disabled={loading}
-              aria-invalid={!!errors.altName}
-            />
+            <div className="flex gap-2">
+              <Input
+                id="altName"
+                value={altNameInput}
+                onChange={(event) =>
+                  setAltNameInput(event.target.value)
+                }
+                onKeyDown={handleAltNameKeyDown}
+                placeholder="Enter alternative name..."
+                disabled={loading || altNames.length >= 10}
+                maxLength={200}
+                aria-invalid={!!errors.altName}
+              />
+
+              <Button
+                type="button"
+                onClick={addAltName}
+                disabled={
+                  loading ||
+                  !altNameInput.trim() ||
+                  altNames.length >= 10
+                }
+                className="shrink-0 gap-2"
+              >
+                <Plus className="size-4" />
+                Add
+              </Button>
+            </div>
+
+            {/* ALTERNATIVE NAME BADGES */}
+            {altNames.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                {altNames.map((name) => (
+                  <Badge
+                    key={name}
+                    variant="secondary"
+                    className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm"
+                  >
+                    {name}
+
+                    <button
+                      type="button"
+                      onClick={() => removeAltName(name)}
+                      disabled={loading}
+                      aria-label={`Remove ${name}`}
+                      className="ml-1 rounded-full hover:text-destructive disabled:opacity-50"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {altNames.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {altNames.length} / 10 alternative names added
+              </p>
+            )}
           </Field>
 
           <Field
@@ -414,7 +667,11 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             />
           </Field>
 
-          <Field id="brand" label="Brand" error={errors.brand}>
+          <Field
+            id="brand"
+            label="Brand"
+            error={errors.brand}
+          >
             <Input
               id="brand"
               value={values.brand}
@@ -424,7 +681,11 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             />
           </Field>
 
-          <Field id="model" label="Model" error={errors.model}>
+          <Field
+            id="model"
+            label="Model"
+            error={errors.model}
+          >
             <Input
               id="model"
               value={values.model}
@@ -443,8 +704,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Wallet className="h-5 w-5" />
             </div>
+
             <div>
-              <CardTitle className="text-lg">Pricing & Inventory</CardTitle>
+              <CardTitle className="text-lg">
+                Pricing & Inventory
+              </CardTitle>
+
               <CardDescription>
                 Update selling price, stock and availability.
               </CardDescription>
@@ -455,7 +720,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         <Separator />
 
         <CardContent className="grid grid-cols-1 gap-5 pt-6 md:grid-cols-2">
-          <Field id="price" label="Selling Price" required error={errors.price}>
+          <Field
+            id="price"
+            label="Selling Price"
+            required
+            error={errors.price}
+          >
             <Input
               id="price"
               type="number"
@@ -488,7 +758,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             />
           </Field>
 
-          <Field id="stock" label="Stock Quantity" required error={errors.stock}>
+          <Field
+            id="stock"
+            label="Stock Quantity"
+            required
+            error={errors.stock}
+          >
             <Input
               id="stock"
               type="number"
@@ -513,12 +788,15 @@ const EditProductForm = ({ productId }: { productId: string }) => {
           >
             <Select
               value={status}
-              onValueChange={(value) => setStatus(value as ProductStatus)}
+              onValueChange={(value) =>
+                setStatus(value as ProductStatus)
+              }
               disabled={loading}
             >
               <SelectTrigger id="status" className="w-full">
                 <SelectValue placeholder="Select status" />
               </SelectTrigger>
+
               <SelectContent>
                 <SelectItem value="ACTIVE">Active</SelectItem>
                 <SelectItem value="INACTIVE">Inactive</SelectItem>
@@ -536,11 +814,14 @@ const EditProductForm = ({ productId }: { productId: string }) => {
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <ImagePlus className="h-5 w-5" />
               </div>
+
               <div>
-                <CardTitle className="text-lg">Existing Media</CardTitle>
+                <CardTitle className="text-lg">
+                  Existing Media
+                </CardTitle>
+
                 <CardDescription>
-                  Remove media you no longer need. The first item is the primary
-                  media.
+                  Remove media you no longer need. The first item is the primary media.
                 </CardDescription>
               </div>
             </div>
@@ -555,7 +836,9 @@ const EditProductForm = ({ productId }: { productId: string }) => {
 
         <CardContent className="pt-6">
           {existingMedia.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No existing media.</p>
+            <p className="text-sm text-muted-foreground">
+              No existing media.
+            </p>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
               {existingMedia.map((item) => (
@@ -583,7 +866,9 @@ const EditProductForm = ({ productId }: { productId: string }) => {
                   )}
 
                   <div className="flex items-center justify-between p-2">
-                    <Badge variant="secondary">{item.type}</Badge>
+                    <Badge variant="secondary">
+                      {item.type}
+                    </Badge>
 
                     <Button
                       type="button"
@@ -606,8 +891,13 @@ const EditProductForm = ({ productId }: { productId: string }) => {
       {/* NEW MEDIA */}
       <Card className="border shadow-sm">
         <CardHeader>
-          <CardTitle className="text-lg">Add New Media</CardTitle>
-          <CardDescription>Upload additional images and videos.</CardDescription>
+          <CardTitle className="text-lg">
+            Add New Media
+          </CardTitle>
+
+          <CardDescription>
+            Upload additional images and videos.
+          </CardDescription>
         </CardHeader>
 
         <Separator />
@@ -626,8 +916,12 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         <div className="space-y-3 rounded-lg border bg-muted/40 p-4">
           <div className="flex items-center gap-3">
             <Loader2 className="size-5 animate-spin text-primary" />
-            <p className="text-sm font-medium">{progressLabel}</p>
+
+            <p className="text-sm font-medium">
+              {progressLabel}
+            </p>
           </div>
+
           <Progress value={progress.percent} />
         </div>
       )}
@@ -643,7 +937,11 @@ const EditProductForm = ({ productId }: { productId: string }) => {
           Cancel
         </Button>
 
-        <Button type="submit" disabled={loading || fetching} className="gap-2">
+        <Button
+          type="submit"
+          disabled={loading || fetching}
+          className="gap-2"
+        >
           {loading ? (
             <>
               <Loader2 className="size-4 animate-spin" />
