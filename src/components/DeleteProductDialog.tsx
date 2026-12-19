@@ -56,73 +56,95 @@ function DeleteProductForm({
   onConfirm,
 }: DeleteProductDialogProps) {
   const [confirmText, setConfirmText] = React.useState("");
-  const canDelete = !!product && confirmText === product.sku && !deleting;
 
-  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+  const sku = product?.sku?.trim() ?? "";
+
+  const canDelete =
+    !!product &&
+    !!sku &&
+    confirmText === sku &&
+    !deleting;
+
+  const handleSubmit = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
     event.preventDefault();
-    if (canDelete) onConfirm();
+
+    if (!canDelete) return;
+
+    await onConfirm();
   };
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <DialogHeader>
-            <div className="mb-1 flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-              <TriangleAlert className="size-5" />
-            </div>
-            <DialogTitle>Delete product?</DialogTitle>
-            <DialogDescription>
-              You are about to delete <strong>{product?.name}</strong>. This
-              product will no longer be available in your store.
-            </DialogDescription>
-          </DialogHeader>
+      <DialogHeader>
+        <div className="mb-1 flex size-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+          <TriangleAlert className="size-5" />
+        </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="confirm-sku">
-              Type{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-                {product?.sku}
-              </code>{" "}
-              to confirm
-            </Label>
-            <Input
-              id="confirm-sku"
-              value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
-              placeholder={product?.sku}
-              autoComplete="off"
-              disabled={deleting}
-              aria-invalid={confirmText.length > 0 && !canDelete && !deleting}
-            />
-            <p className="text-xs text-muted-foreground">
-              The SKU is case-sensitive and must match exactly.
-            </p>
-          </div>
+        <DialogTitle>Delete product?</DialogTitle>
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={deleting}
-              onClick={onClose}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="destructive"
-              disabled={!canDelete}
-              className="gap-2 cursor-pointer"
-            >
-              {deleting ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" />
-                  Deleting…
-                </>
-              ) : (
-                "Delete Product"
-              )}
-            </Button>
-          </DialogFooter>
+        <DialogDescription>
+          You are about to delete{" "}
+          <strong>{product?.name}</strong>. This product will no
+          longer be available in your store.
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="space-y-2">
+        <Label htmlFor="confirm-sku">
+          Type{" "}
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+            {sku || "SKU unavailable"}
+          </code>{" "}
+          to confirm
+        </Label>
+
+        <Input
+          id="confirm-sku"
+          value={confirmText}
+          onChange={(e) => setConfirmText(e.target.value)}
+          placeholder={sku || "Product has no SKU"}
+          autoComplete="off"
+          disabled={deleting || !sku}
+          aria-invalid={
+            confirmText.length > 0 &&
+            !canDelete &&
+            !deleting
+          }
+        />
+
+        <p className="text-xs text-muted-foreground">
+          The SKU is case-sensitive and must match exactly.
+        </p>
+      </div>
+
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={deleting}
+          onClick={onClose}
+        >
+          Cancel
+        </Button>
+
+        <Button
+          type="submit"
+          variant="destructive"
+          disabled={!canDelete}
+          className="gap-2"
+        >
+          {deleting ? (
+            <>
+              <Loader2 className="size-4 animate-spin" />
+              Deleting...
+            </>
+          ) : (
+            "Delete Product"
+          )}
+        </Button>
+      </DialogFooter>
     </form>
   );
 }
