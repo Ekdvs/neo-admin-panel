@@ -50,6 +50,7 @@ function ProductsContent() {
 
       const data = await getProducts({ page, limit });
 
+      console.log("Fetched products:", data.data.products);
       setProducts(data.data.products);
       setPagination(data.data.pagination);
     } catch (error: unknown) {
