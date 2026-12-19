@@ -1,10 +1,19 @@
+
 "use client";
 
 import { FormEvent, ReactNode, useState } from "react";
 import { useRouter } from "next/navigation";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { CheckCircle2, ImagePlus, Loader2, Package, Wallet } from "lucide-react";
+import {
+  CheckCircle2,
+  ImagePlus,
+  Loader2,
+  Package,
+  Wallet,
+  X,
+  Plus,
+} from "lucide-react";
 
 import { createProduct, type CreateProgress } from "@/services/productService";
 import type { ProductStatus } from "@/types/productType";
@@ -39,7 +48,6 @@ import { Textarea } from "@/components/ui/textarea";
 type FormValues = {
   sku: string;
   name: string;
-  altName: string;
   description: string;
   brand: string;
   model: string;
@@ -48,12 +56,13 @@ type FormValues = {
   stock: string;
 };
 
-type FieldErrors = Partial<Record<keyof FormValues | "media", string>>;
+type FieldErrors = Partial<
+  Record<keyof FormValues | "media" | "altName", string>
+>;
 
 const INITIAL_VALUES: FormValues = {
   sku: "",
   name: "",
-  altName: "",
   description: "",
   brand: "",
   model: "",
@@ -62,38 +71,42 @@ const INITIAL_VALUES: FormValues = {
   stock: "0",
 };
 
-const parseAltNames = (value: string) =>
-  value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-
-const validate = (values: FormValues): FieldErrors => {
+const validate = (
+  values: FormValues,
+  altNames: string[],
+): FieldErrors => {
   const errors: FieldErrors = {};
+
   const price = Number(values.price);
   const stock = Number(values.stock);
-  const altNames = parseAltNames(values.altName);
 
   if (!values.sku.trim()) errors.sku = "SKU is required";
-  else if (values.sku.trim().length > 100) errors.sku = "Max 100 characters";
+  else if (values.sku.trim().length > 100)
+    errors.sku = "Max 100 characters";
 
   if (values.name.trim().length < 3)
     errors.name = "Product name must be at least 3 characters";
-  else if (values.name.trim().length > 200) errors.name = "Max 200 characters";
+  else if (values.name.trim().length > 200)
+    errors.name = "Max 200 characters";
 
-  if (altNames.length > 10) errors.altName = "Maximum 10 alternative names";
-  else if (altNames.some((n) => n.length > 200))
+  if (altNames.length > 10)
+    errors.altName = "Maximum 10 alternative names";
+  else if (altNames.some((name) => name.length > 200))
     errors.altName = "Each name must be under 200 characters";
 
   if (values.description.trim().length > 1000)
     errors.description = "Max 1000 characters";
 
-  if (values.brand.trim().length > 100) errors.brand = "Max 100 characters";
-  if (values.model.trim().length > 100) errors.model = "Max 100 characters";
+  if (values.brand.trim().length > 100)
+    errors.brand = "Max 100 characters";
+
+  if (values.model.trim().length > 100)
+    errors.model = "Max 100 characters";
 
   if (!values.price.trim() || !Number.isFinite(price) || price <= 0)
     errors.price = "Enter a valid price greater than 0";
-  else if (price > 1_000_000) errors.price = "Price cannot exceed 1,000,000";
+  else if (price > 1_000_000)
+    errors.price = "Price cannot exceed 1,000,000";
 
   if (
     values.stock.trim() === "" ||
@@ -105,8 +118,15 @@ const validate = (values: FormValues): FieldErrors => {
 
   if (values.compareAtPrice.trim() !== "") {
     const compare = Number(values.compareAtPrice);
-    if (!Number.isFinite(compare) || compare <= price)
-      errors.compareAtPrice = "Must be greater than the selling price";
+
+    if (
+      !Number.isFinite(compare) ||
+      compare <= 0 ||
+      compare <= price
+    ) {
+      errors.compareAtPrice =
+        "Must be greater than the selling price";
+    }
   }
 
   return errors;
@@ -123,24 +143,30 @@ const getBackendFieldErrors = (error: unknown): FieldErrors => {
   if (!raw || typeof raw !== "object") return {};
 
   const result: FieldErrors = {};
+
   for (const [key, messages] of Object.entries(raw)) {
     if (Array.isArray(messages) && messages[0]) {
       result[key as keyof FieldErrors] = messages[0];
     }
   }
+
   return result;
 };
 
 const getErrorMessage = (error: unknown): string => {
   if (axios.isAxiosError(error)) {
-    if (error.code === "ECONNABORTED") return "Request timed out. Try again.";
+    if (error.code === "ECONNABORTED")
+      return "Request timed out. Try again.";
+
     return error.response?.data?.message || error.message;
   }
+
   if (error instanceof Error) return error.message;
+
   return "Failed to create product. Please try again.";
 };
 
-// Small field wrapper
+// Reusable field wrapper
 const Field = ({
   id,
   label,
@@ -163,7 +189,9 @@ const Field = ({
       {label}
       {required && <span className="text-destructive"> *</span>}
     </Label>
+
     {children}
+
     {error ? (
       <p className="text-xs text-destructive">{error}</p>
     ) : hint ? (
@@ -176,6 +204,11 @@ const AddProductForm = () => {
   const router = useRouter();
 
   const [values, setValues] = useState<FormValues>(INITIAL_VALUES);
+
+  // Alternative names array
+  const [altNames, setAltNames] = useState<string[]>([]);
+  const [altNameInput, setAltNameInput] = useState("");
+
   const [status, setStatus] = useState<ProductStatus>("ACTIVE");
   const [media, setMedia] = useState<MediaItem[]>([]);
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -185,18 +218,99 @@ const AddProductForm = () => {
   const setField =
     (key: keyof FormValues) =>
     (event: { target: { value: string } }) => {
-      setValues((prev) => ({ ...prev, [key]: event.target.value }));
-      setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
+      setValues((prev) => ({
+        ...prev,
+        [key]: event.target.value,
+      }));
+
+      setErrors((prev) =>
+        prev[key] ? { ...prev, [key]: undefined } : prev,
+      );
     };
+
+  // Add alternative name
+  const addAltName = () => {
+    const name = altNameInput.trim();
+
+    if (!name) return;
+
+    if (name.length > 200) {
+      setErrors((prev) => ({
+        ...prev,
+        altName: "Each name must be under 200 characters",
+      }));
+      return;
+    }
+
+    if (altNames.length >= 10) {
+      setErrors((prev) => ({
+        ...prev,
+        altName: "Maximum 10 alternative names",
+      }));
+      return;
+    }
+
+    const alreadyExists = altNames.some(
+      (item) => item.toLowerCase() === name.toLowerCase(),
+    );
+
+    if (alreadyExists) {
+      toast.error("This alternative name already exists");
+      return;
+    }
+
+    setAltNames((prev) => [...prev, name]);
+    setAltNameInput("");
+
+    setErrors((prev) => ({
+      ...prev,
+      altName: undefined,
+    }));
+  };
+
+  // Remove alternative name
+  const removeAltName = (name: string) => {
+    setAltNames((prev) =>
+      prev.filter((item) => item !== name),
+    );
+  };
+
+  const handleAltNameKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addAltName();
+    }
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     if (loading) return;
 
-    const validationErrors = validate(values);
+    // Include the currently typed name if the user hasn't pressed Enter.
+    const pendingName = altNameInput.trim();
+
+    const finalAltNames = pendingName
+      ? [...altNames, pendingName]
+      : altNames;
+
+    const uniqueAltNames = Array.from(
+      new Map(
+        finalAltNames.map((name) => [
+          name.toLowerCase(),
+          name,
+        ]),
+      ).values(),
+    );
+
+    const validationErrors = validate(values, uniqueAltNames);
+
     setErrors(validationErrors);
 
     const firstError = Object.values(validationErrors).find(Boolean);
+
     if (firstError) {
       toast.error(firstError);
       return;
@@ -210,35 +324,52 @@ const AddProductForm = () => {
         {
           sku: values.sku.trim(),
           name: values.name.trim(),
-          altName: parseAltNames(values.altName),
+
+          // Send string array directly
+          altName: uniqueAltNames,
+
           description: values.description.trim() || null,
           stock: Number(values.stock),
           status,
           price: Number(values.price),
+
           compareAtPrice: values.compareAtPrice.trim()
             ? Number(values.compareAtPrice)
             : null,
+
           brand: values.brand.trim() || null,
           model: values.model.trim() || null,
+
           media: media.map((item) => item.file),
         },
         setProgress,
       );
 
       if (!response.success) {
-        throw new Error(response.message || "Product creation failed");
+        throw new Error(
+          response.message || "Product creation failed",
+        );
       }
 
-      toast.success(response.message || "Product created successfully!");
+      toast.success(
+        response.message || "Product created successfully!",
+      );
+
       router.push("/dashboard/products");
       router.refresh();
     } catch (error: unknown) {
       console.error("Create product error:", error);
 
       const fieldErrors = getBackendFieldErrors(error);
-      if (Object.keys(fieldErrors).length > 0) setErrors(fieldErrors);
 
-      toast.error(getErrorMessage(error), { duration: 5000 });
+      if (Object.keys(fieldErrors).length > 0) {
+        setErrors(fieldErrors);
+      }
+
+      toast.error(getErrorMessage(error), {
+        duration: 5000,
+      });
+
       setLoading(false);
       setProgress(null);
     }
@@ -263,8 +394,12 @@ const AddProductForm = () => {
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Package className="h-5 w-5" />
             </div>
+
             <div>
-              <CardTitle className="text-lg">Basic Information</CardTitle>
+              <CardTitle className="text-lg">
+                Basic Information
+              </CardTitle>
+
               <CardDescription>
                 Product identification and general details.
               </CardDescription>
@@ -286,7 +421,12 @@ const AddProductForm = () => {
             />
           </Field>
 
-          <Field id="name" label="Product Name" required error={errors.name}>
+          <Field
+            id="name"
+            label="Product Name"
+            required
+            error={errors.name}
+          >
             <Input
               id="name"
               value={values.name}
@@ -297,21 +437,70 @@ const AddProductForm = () => {
             />
           </Field>
 
+          {/* ALTERNATIVE NAMES */}
           <Field
             id="altName"
             label="Alternative Names"
             error={errors.altName}
-            hint="Separate names with commas."
+            hint="Type a name and press Enter or click Add. Maximum 10 names."
             className="md:col-span-2"
           >
-            <Input
-              id="altName"
-              value={values.altName}
-              onChange={setField("altName")}
-              placeholder="Name 1, Name 2, Name 3"
-              disabled={loading}
-              aria-invalid={!!errors.altName}
-            />
+            <div className="flex gap-2">
+              <Input
+                id="altName"
+                value={altNameInput}
+                onChange={(event) => setAltNameInput(event.target.value)}
+                onKeyDown={handleAltNameKeyDown}
+                placeholder="Enter alternative name..."
+                disabled={loading || altNames.length >= 10}
+                maxLength={200}
+              />
+
+              <Button
+                type="button"
+                onClick={addAltName}
+                disabled={
+                  loading ||
+                  !altNameInput.trim() ||
+                  altNames.length >= 10
+                }
+                className="shrink-0 gap-2"
+              >
+                <Plus className="h-4 w-4" />
+                Add
+              </Button>
+            </div>
+
+            {/* ADDED NAMES */}
+            {altNames.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                {altNames.map((name) => (
+                  <Badge
+                    key={name}
+                    variant="secondary"
+                    className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm"
+                  >
+                    {name}
+
+                    <button
+                      type="button"
+                      onClick={() => removeAltName(name)}
+                      disabled={loading}
+                      aria-label={`Remove ${name}`}
+                      className="ml-1 rounded-full hover:text-destructive disabled:opacity-50"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {altNames.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {altNames.length} / 10 alternative names added
+              </p>
+            )}
           </Field>
 
           <Field
@@ -365,8 +554,12 @@ const AddProductForm = () => {
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Wallet className="h-5 w-5" />
             </div>
+
             <div>
-              <CardTitle className="text-lg">Pricing & Inventory</CardTitle>
+              <CardTitle className="text-lg">
+                Pricing & Inventory
+              </CardTitle>
+
               <CardDescription>
                 Pricing, stock and availability.
               </CardDescription>
@@ -377,7 +570,12 @@ const AddProductForm = () => {
         <Separator />
 
         <CardContent className="grid grid-cols-1 gap-5 pt-6 md:grid-cols-2">
-          <Field id="price" label="Selling Price" required error={errors.price}>
+          <Field
+            id="price"
+            label="Selling Price"
+            required
+            error={errors.price}
+          >
             <Input
               id="price"
               type="number"
@@ -412,7 +610,12 @@ const AddProductForm = () => {
             />
           </Field>
 
-          <Field id="stock" label="Stock Quantity" required error={errors.stock}>
+          <Field
+            id="stock"
+            label="Stock Quantity"
+            required
+            error={errors.stock}
+          >
             <Input
               id="stock"
               type="number"
@@ -430,12 +633,15 @@ const AddProductForm = () => {
           <Field id="status" label="Product Status">
             <Select
               value={status}
-              onValueChange={(value) => setStatus(value as ProductStatus)}
+              onValueChange={(value) =>
+                setStatus(value as ProductStatus)
+              }
               disabled={loading}
             >
               <SelectTrigger id="status" className="w-full">
                 <SelectValue placeholder="Select status" />
               </SelectTrigger>
+
               <SelectContent>
                 <SelectItem value="ACTIVE">Active</SelectItem>
                 <SelectItem value="INACTIVE">Inactive</SelectItem>
@@ -453,8 +659,12 @@ const AddProductForm = () => {
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <ImagePlus className="h-5 w-5" />
               </div>
+
               <div>
-                <CardTitle className="text-lg">Product Media</CardTitle>
+                <CardTitle className="text-lg">
+                  Product Media
+                </CardTitle>
+
                 <CardDescription>
                   Upload images and videos. The first item is the primary media.
                 </CardDescription>
@@ -484,8 +694,11 @@ const AddProductForm = () => {
         <div className="space-y-3 rounded-lg border bg-muted/40 p-4">
           <div className="flex items-center gap-3">
             <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            <p className="text-sm font-medium">{progressLabel}</p>
+            <p className="text-sm font-medium">
+              {progressLabel}
+            </p>
           </div>
+
           <Progress value={progress.percent} />
         </div>
       )}
@@ -501,7 +714,11 @@ const AddProductForm = () => {
           Cancel
         </Button>
 
-        <Button type="submit" disabled={loading} className="gap-2">
+        <Button
+          type="submit"
+          disabled={loading}
+          className="gap-2"
+        >
           {loading ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
