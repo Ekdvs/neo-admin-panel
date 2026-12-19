@@ -3,7 +3,7 @@ import axios from "axios";
 import { toast } from "react-hot-toast";
 
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || "",
+  baseURL: process.env.NEXT_PUBLIC_API_URL?.trim() || "",
   headers: {
     "Content-Type": "application/json",
   },
@@ -11,27 +11,33 @@ const api = axios.create({
   timeout: 15000,
 });
 
-// Request interceptor
 api.interceptors.request.use(
   (config) => {
     if (
       typeof FormData !== "undefined" &&
       config.data instanceof FormData
     ) {
-      // Remove JSON Content-Type for multipart requests.
-      // Axios/browser will automatically set the correct boundary.
       delete config.headers["Content-Type"];
     }
+
+    console.log("API REQUEST:", config.baseURL, config.url);
 
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Response interceptor
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    console.error("API ERROR:", {
+      message: error.message,
+      status: error.response?.status,
+      data: error.response?.data,
+      url: error.config?.url,
+      baseURL: error.config?.baseURL,
+    });
+
     const status = error.response?.status;
     const message = error.response?.data?.message;
 
@@ -39,7 +45,6 @@ api.interceptors.response.use(
       if (typeof window !== "undefined") {
         toast.error("Session expired. Please login again.");
 
-        // Prevent redirect loops
         if (window.location.pathname !== "/") {
           window.location.href = "/";
         }

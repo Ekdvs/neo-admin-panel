@@ -47,54 +47,59 @@ export function LoginForm({ className, ...props }: LoginFormProps) {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
-  const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
 
-    if (!email.trim() || !password) {
-      toast.error("Please enter email and password");
+const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
+  e.preventDefault();
+
+  if (!email.trim() || !password) {
+    toast.error("Please enter email and password");
+    return;
+  }
+
+  try {
+    setLoading(true);
+
+    const response = await authService.login({
+      email: email.trim(),
+      password,
+    });
+
+    console.log("LOGIN RESPONSE:", response);
+
+    if (!response.success) {
+      toast.error(response.message || "Login failed");
       return;
     }
 
-    try {
-      setLoading(true);
+    // Correct response path
+    const user = response.data?.user;
 
-      const response = await authService.login({
-        email: email.trim(),
-        password,
-      });
-
-  
-      if (!response.success) {
-        toast.error(response.message || "Login failed");
-        return;
-      }
-
-      if(response.data?.data?.role == "ADMIN") {
-        toast.success("Login successful!");
-        router.replace("/dashboard");
-      }else{
-        router.replace("/");
-        toast.error("You do not have permission to access this portal.");
-      }
-
-      
-    } catch (error: unknown) {
-      console.error("LOGIN ERROR:", error);
-
-      if (error && typeof error === "object" && "response" in error) {
-        const axiosError = error as {
-          response?: { data?: { message?: string } };
-        };
-        toast.error(
-          axiosError.response?.data?.message || "Invalid email or password"
-        );
-      } else {
-        toast.error("Something went wrong. Please try again.");
-      }
-    } finally {
-      setLoading(false);
+    if (user?.role === "ADMIN") {
+      toast.success("Login successful!");
+      router.replace("/dashboard");
+    } else {
+      toast.error("You do not have permission to access this portal.");
+      router.replace("/");
     }
-  };
+  } catch (error: unknown) {
+    console.error("LOGIN ERROR:", error);
+
+    if (error && typeof error === "object" && "response" in error) {
+      const axiosError = error as {
+        response?: { data?: { message?: string } };
+      };
+
+      toast.error(
+        axiosError.response?.data?.message || "Invalid email or password"
+      );
+    } else {
+      toast.error("Something went wrong. Please try again.");
+    }
+  } finally {
+    setLoading(false);
+  }
+};
+
 
   return (
     <div
