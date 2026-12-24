@@ -1,20 +1,18 @@
-
 "use client";
 
 import * as React from "react";
 
 import {
+  AudioWaveform,
   CalendarDays,
   ChartNoAxesCombined,
+  Command,
+  GalleryVerticalEnd,
   LayoutDashboard,
   Package,
-  Scissors,
   Settings2,
   ShoppingBag,
   UsersRound,
-  GalleryVerticalEnd,
-  AudioWaveform,
-  Command,
 } from "lucide-react";
 
 import { NavMain } from "@/components/nav-main";
@@ -39,22 +37,22 @@ const data = {
   },
 
   teams: [
-  {
-    name: "Leo Saloon",
-    logo: GalleryVerticalEnd,
-    plan: "Administration",
-  },
-  {
-    name: "Leo Saloon",
-    logo: AudioWaveform,
-    plan: "Management",
-  },
-  {
-    name: "Leo Saloon",
-    logo: Command,
-    plan: "Business",
-  },
-],
+    {
+      name: "Leo Saloon",
+      logo: GalleryVerticalEnd,
+      plan: "Administration",
+    },
+    {
+      name: "Leo Saloon",
+      logo: AudioWaveform,
+      plan: "Management",
+    },
+    {
+      name: "Leo Saloon",
+      logo: Command,
+      plan: "Business",
+    },
+  ],
 
   navMain: [
     {
@@ -68,14 +66,8 @@ const data = {
       url: "/dashboard/appointments",
       icon: CalendarDays,
       items: [
-        {
-          title: "Appointments",
-          url: "/dashboard/appointments",
-        },
-        {
-          title: "Orders",
-          url: "/dashboard/orders",
-        },
+        { title: "Appointments", url: "/dashboard/appointments" },
+        { title: "Orders", url: "/dashboard/orders" },
       ],
     },
     {
@@ -83,14 +75,9 @@ const data = {
       url: "/dashboard/products?page=1&limit=10",
       icon: Package,
       items: [
-        {
-          title: "Products",
-          url: "/dashboard/products?page=1&limit=10",
-        },
-        {
-          title: "Services",
-          url: "/dashboard/services",
-        },
+        { title: "Products", url: "/dashboard/products?page=1&limit=10" },
+        { title: "Services", url: "/dashboard/services" },
+        { title: "Media Library", url: "/dashboard/media" },
       ],
     },
     {
@@ -98,22 +85,10 @@ const data = {
       url: "/dashboard/users",
       icon: UsersRound,
       items: [
-        {
-          title: "All Users",
-          url: "/dashboard/users",
-        },
-        {
-          title: "Customers",
-          url: "/dashboard/users/customers",
-        },
-        {
-          title: "Staff Members",
-          url: "/dashboard/users/staff",
-        },
-        {
-          title: "Activity Logs",
-          url: "/dashboard/users/activity",
-        },
+        { title: "All Users", url: "/dashboard/users" },
+        { title: "Customers", url: "/dashboard/users/customers" },
+        { title: "Staff Members", url: "/dashboard/users/staff" },
+        { title: "Activity Logs", url: "/dashboard/users/activity" },
       ],
     },
     {
@@ -143,25 +118,21 @@ const data = {
     },
     {
       name: "Products",
-      url: "/dashboard/products",
+      url: "/dashboard/products?page=1&limit=10",
       icon: ShoppingBag,
     },
   ],
 };
 
-export function AppSidebar(
-  props: React.ComponentProps<typeof Sidebar>
-) {
+export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
   return (
     <Sidebar collapsible="icon" {...props}>
-
       <SidebarHeader>
         <TeamSwitcher teams={data.teams} />
       </SidebarHeader>
 
       <SidebarContent>
         <NavMain items={data.navMain} />
-
         <NavProjects projects={data.projects} />
       </SidebarContent>
 
@@ -170,7 +141,6 @@ export function AppSidebar(
       </SidebarFooter>
 
       <SidebarRail />
-
     </Sidebar>
   );
 }

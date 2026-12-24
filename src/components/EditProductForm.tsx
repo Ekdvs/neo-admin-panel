@@ -1,13 +1,22 @@
-
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type KeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import axios from "axios";
 import toast from "react-hot-toast";
-import Image from "next/image";
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  GripVertical,
   ImagePlus,
   Loader2,
   Package,
@@ -15,6 +24,7 @@ import {
   Wallet,
   X,
   Plus,
+  Star,
 } from "lucide-react";
 
 import {
@@ -64,6 +74,43 @@ type ExistingMedia = {
   id: string;
   url: string;
   type: "IMAGE" | "VIDEO";
+};
+
+type OrderedMedia =
+  | { key: string; type: "IMAGE" | "VIDEO"; existing: ExistingMedia }
+  | { key: string; type: "IMAGE" | "VIDEO"; added: MediaItem };
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
+
+const isVideoPath = (path: string) =>
+  /\.(mp4|webm|ogg|mov|m4v)$/i.test(path.split("?")[0]);
+
+// Preview for a file that is not uploaded yet.
+// The temporary URL is released when the element is removed.
+const FilePreview = ({ file, video }: { file: File; video: boolean }) => {
+  const attach = useCallback(
+    (element: HTMLImageElement | HTMLVideoElement | null) => {
+      if (!element) return;
+
+      const url = URL.createObjectURL(file);
+      element.src = url;
+
+      return () => URL.revokeObjectURL(url);
+    },
+    [file],
+  );
+
+  return video ? (
+    <video ref={attach} controls className="h-36 w-full bg-black object-cover" />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      ref={attach}
+      alt={file.name}
+      draggable={false}
+      className="h-36 w-full object-cover"
+    />
+  );
 };
 
 type FieldErrors = Partial<
@@ -243,6 +290,13 @@ const EditProductForm = ({ productId }: { productId: string }) => {
   const [existingMedia, setExistingMedia] = useState<ExistingMedia[]>([]);
   const [newMedia, setNewMedia] = useState<MediaItem[]>([]);
 
+  // Display order of existing and new media together (list of keys)
+  const [mediaOrder, setMediaOrder] = useState<string[]>([]);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const fileKeys = useRef(new WeakMap<File, string>());
+  const nextFileKey = useRef(0);
+
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(true);
   const [progress, setProgress] = useState<CreateProgress | null>(null);
@@ -287,15 +341,24 @@ const EditProductForm = ({ productId }: { productId: string }) => {
             : product.status,
         );
 
-        setExistingMedia(
-          [...(product.media ?? [])]
-            .sort((a, b) => a.sortOrder - b.sortOrder)
-            .map((item) => ({
+        const loadedMedia: ExistingMedia[] = [...(product.media ?? [])]
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((item) => {
+            // The API does not return "type", so check the file name too
+            const { key } = item as { key?: string | null };
+
+            return {
               id: item.id,
               url: item.url,
-              type: item.type,
-            })),
-        );
+              type:
+                item.type === "VIDEO" || isVideoPath(key || item.url)
+                  ? "VIDEO"
+                  : "IMAGE",
+            };
+          });
+
+        setExistingMedia(loadedMedia);
+        setMediaOrder(loadedMedia.map((item) => item.id));
       } catch (error) {
         console.error("Load product error:", error);
         toast.error(getErrorMessage(error));
@@ -309,7 +372,7 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     return () => {
       active = false;
     };
-  }, [productId]);
+  }, [productId, reloadKey]);
 
   // Form field handler
   const setField =
@@ -396,6 +459,93 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     );
   };
 
+  const getFileKey = (file: File) => {
+    let key = fileKeys.current.get(file);
+
+    if (!key) {
+      nextFileKey.current += 1;
+      key = `new-${nextFileKey.current}`;
+      fileKeys.current.set(file, key);
+    }
+
+    return key;
+  };
+
+  // Existing and new media in one list, in the chosen order.
+  // Newly added files go to the end until they are moved.
+  const getOrderedMedia = (): OrderedMedia[] => {
+    const items: OrderedMedia[] = [
+      ...existingMedia.map((existing) => ({
+        key: existing.id,
+        type: existing.type,
+        existing,
+      })),
+      ...newMedia.map((added) => ({
+        key: getFileKey(added.file),
+        type: (added.file.type.startsWith("video/") ? "VIDEO" : "IMAGE") as
+          | "IMAGE"
+          | "VIDEO",
+        added,
+      })),
+    ];
+
+    const position = (key: string) => {
+      const index = mediaOrder.indexOf(key);
+      return index === -1 ? mediaOrder.length : index;
+    };
+
+    return items.sort((a, b) => position(a.key) - position(b.key));
+  };
+
+  const moveMedia = (from: number, to: number) => {
+    const keys = getOrderedMedia().map((item) => item.key);
+
+    if (from === to || from < 0 || to < 0 || to >= keys.length) return;
+
+    const [moved] = keys.splice(from, 1);
+    keys.splice(to, 0, moved);
+    setMediaOrder(keys);
+  };
+
+  const removeMedia = (item: OrderedMedia) => {
+    if ("existing" in item) {
+      removeExistingMedia(item.existing.id);
+    } else {
+      setNewMedia((prev) =>
+        prev.filter((media) => media.file !== item.added.file),
+      );
+    }
+  };
+
+  // New files get an id only after they are saved. This second request
+  // puts them in the chosen position.
+  const applyMediaOrder = async (ordered: OrderedMedia[]) => {
+    const saved = await getProductById(productId);
+    const savedIds = [...(saved.media ?? [])]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((item) => item.id);
+
+    const oldIds = new Set(existingMedia.map((item) => item.id));
+    const createdIds = savedIds.filter((id) => !oldIds.has(id));
+
+    let next = 0;
+    const desiredIds = ordered.map((item) =>
+      "existing" in item ? item.existing.id : createdIds[next++],
+    );
+
+    if (createdIds.length !== next || desiredIds.length !== savedIds.length) {
+      throw new Error("Saved media does not match the form");
+    }
+
+    if (desiredIds.every((id, index) => id === savedIds[index])) return;
+
+    await axios.put(
+      `${API_BASE_URL}/api/product/${productId}`,
+      { media: desiredIds.map((id) => ({ id })) },
+      { withCredentials: true, timeout: 15000 },
+    );
+  };
+
   // Update product
   const handleSubmit = async (
     event: FormEvent<HTMLFormElement>,
@@ -428,6 +578,8 @@ const EditProductForm = ({ productId }: { productId: string }) => {
       toast.error(`Maximum ${MAX_FILES} media files allowed`);
       return;
     }
+
+    const ordered = getOrderedMedia();
 
     setLoading(true);
     setProgress({
@@ -462,11 +614,14 @@ const EditProductForm = ({ productId }: { productId: string }) => {
               ? "INACTIVE"
               : status,
 
-          media: newMedia.map((item) => item.file),
+          // Both lists follow the chosen order
+          media: ordered.flatMap((item) =>
+            "added" in item ? [item.added.file] : [],
+          ),
 
-          existingMedia: existingMedia.map((item) => ({
-            id: item.id,
-          })),
+          existingMedia: ordered.flatMap((item) =>
+            "existing" in item ? [{ id: item.existing.id }] : [],
+          ),
         },
         setProgress,
       );
@@ -475,6 +630,25 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         throw new Error(
           response.message || "Product update failed",
         );
+      }
+
+      if (newMedia.length > 0) {
+        try {
+          await applyMediaOrder(ordered);
+        } catch (orderError) {
+          console.warn("Media order error:", getErrorMessage(orderError));
+          toast.error(
+            "Product saved, but the media order was not. Reorder and save again.",
+            { duration: 6000 },
+          );
+
+          // The files are already uploaded, so reload instead of resending
+          setNewMedia([]);
+          setLoading(false);
+          setProgress(null);
+          setReloadKey((key) => key + 1);
+          return;
+        }
       }
 
       toast.success(
@@ -518,7 +692,8 @@ const EditProductForm = ({ productId }: { productId: string }) => {
     );
   }
 
-  const totalMedia = existingMedia.length + newMedia.length;
+  const orderedMedia = getOrderedMedia();
+  const totalMedia = orderedMedia.length;
 
   return (
     <form
@@ -806,7 +981,7 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         </CardContent>
       </Card>
 
-      {/* EXISTING MEDIA */}
+      {/* MEDIA ORDER */}
       <Card className="border shadow-sm">
         <CardHeader>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -816,12 +991,11 @@ const EditProductForm = ({ productId }: { productId: string }) => {
               </div>
 
               <div>
-                <CardTitle className="text-lg">
-                  Existing Media
-                </CardTitle>
+                <CardTitle className="text-lg">Media Order</CardTitle>
 
                 <CardDescription>
-                  Remove media you no longer need. The first item is the primary media.
+                  Drag items or use the arrows to reorder. The first item is
+                  the primary media.
                 </CardDescription>
               </div>
             </div>
@@ -835,48 +1009,114 @@ const EditProductForm = ({ productId }: { productId: string }) => {
         <Separator />
 
         <CardContent className="pt-6">
-          {existingMedia.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No existing media.
-            </p>
+          {totalMedia === 0 ? (
+            <p className="text-sm text-muted-foreground">No media.</p>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-              {existingMedia.map((item) => (
+              {orderedMedia.map((item, index) => (
                 <div
-                  key={item.id}
-                  className="relative overflow-hidden rounded-lg border"
+                  key={item.key}
+                  draggable={!loading}
+                  onDragStart={(event) => {
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", item.key);
+                    setDragKey(item.key);
+                  }}
+                  onDragOver={(event) => {
+                    if (dragKey) event.preventDefault();
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (loading) return;
+
+                    moveMedia(
+                      orderedMedia.findIndex((media) => media.key === dragKey),
+                      index,
+                    );
+                    setDragKey(null);
+                  }}
+                  onDragEnd={() => setDragKey(null)}
+                  className={`relative cursor-grab overflow-hidden rounded-lg border bg-background ${
+                    dragKey === item.key ? "opacity-50" : ""
+                  }`}
                 >
-                  {item.type === "VIDEO" ? (
+                  {"added" in item ? (
+                    <FilePreview
+                      file={item.added.file}
+                      video={item.type === "VIDEO"}
+                    />
+                  ) : item.type === "VIDEO" ? (
                     <video
-                      src={item.url}
+                      src={item.existing.url}
                       controls
                       className="h-36 w-full bg-black object-cover"
                     />
                   ) : (
-                    <div className="relative h-36 w-full">
-                      <Image
-                        src={item.url}
-                        alt="Product media"
-                        fill
-                        unoptimized
-                        sizes="200px"
-                        className="object-cover"
-                      />
-                    </div>
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={item.existing.url}
+                      alt={`Product media ${index + 1}`}
+                      draggable={false}
+                      className="h-36 w-full object-cover"
+                    />
                   )}
 
-                  <div className="flex items-center justify-between p-2">
-                    <Badge variant="secondary">
-                      {item.type}
+                  <div className="absolute left-2 top-2 flex items-center gap-1">
+                    <Badge variant="secondary" className="gap-1">
+                      <GripVertical className="size-3" />
+                      {index + 1}
                     </Badge>
+                    {index === 0 && <Badge>Primary</Badge>}
+                    {"added" in item && <Badge variant="outline" className="bg-background">New</Badge>}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 p-2">
+                    <div className="flex gap-1">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="outline"
+                        className="size-8"
+                        aria-label="Move earlier"
+                        disabled={loading || index === 0}
+                        onClick={() => moveMedia(index, index - 1)}
+                      >
+                        <ChevronLeft className="size-4" />
+                      </Button>
+
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="outline"
+                        className="size-8"
+                        aria-label="Move later"
+                        disabled={loading || index === totalMedia - 1}
+                        onClick={() => moveMedia(index, index + 1)}
+                      >
+                        <ChevronRight className="size-4" />
+                      </Button>
+
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="outline"
+                        className="size-8"
+                        aria-label="Make primary"
+                        disabled={loading || index === 0}
+                        onClick={() => moveMedia(index, 0)}
+                      >
+                        <Star className="size-4" />
+                      </Button>
+                    </div>
 
                     <Button
                       type="button"
                       size="icon"
                       variant="destructive"
                       className="size-8"
+                      aria-label="Remove media"
                       disabled={loading}
-                      onClick={() => removeExistingMedia(item.id)}
+                      onClick={() => removeMedia(item)}
                     >
                       <Trash2 className="size-4" />
                     </Button>

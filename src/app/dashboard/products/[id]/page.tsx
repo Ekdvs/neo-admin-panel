@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import Link from "next/link";
 import axios from "axios";
 
 import {
@@ -68,8 +67,11 @@ interface ProductMedia {
   id: string;
   url: string;
   key?: string | null;
-  type: "IMAGE" | "VIDEO" | string;
+  // The GET response has no "type", so it is derived from the file name.
+  type?: "IMAGE" | "VIDEO" | string;
   sortOrder?: number;
+  isPrimary?: boolean;
+  isVisible?: boolean;
   expiresIn?: number | null;
   createdAt?: string;
 }
@@ -77,6 +79,8 @@ interface ProductMedia {
 interface Product {
   id: string;
   name: string;
+  altName?: string[] | null;
+  model?: string | null;
   description?: string | null;
   sku?: string | null;
   slug?: string | null;
@@ -108,10 +112,8 @@ interface Product {
   isFeatured?: boolean;
   featured?: boolean;
 
-  rating?: number | null;
-  averageRating?: number | null;
-  reviewCount?: number | null;
-  totalReviews?: number | null;
+  ratingAverage?: number | string | null;
+  ratingCount?: number | null;
 
   totalSales?: number | null;
 
@@ -172,6 +174,15 @@ function getInitials(name?: string) {
     .map((part) => part[0])
     .join("")
     .toUpperCase();
+}
+
+function getMediaType(media: ProductMedia): "IMAGE" | "VIDEO" {
+  if (media.type?.toUpperCase() === "VIDEO") return "VIDEO";
+
+  // Signed URLs end in a query string, so remove it before checking.
+  const path = (media.key || media.url || "").split("?")[0];
+
+  return /\.(mp4|webm|ogg|mov|m4v)$/i.test(path) ? "VIDEO" : "IMAGE";
 }
 
 // --------------------------------------------------
@@ -303,9 +314,9 @@ export default function ProductDetailsPage() {
         throw new Error(response.data?.message || "Unable to load product");
       }
 
-      const sortedMedia = [...(result.media || [])].sort(
-        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
-      );
+      const sortedMedia = [...(result.media || [])]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+        .map((item) => ({ ...item, type: getMediaType(item) }));
 
       const normalizedProduct = {
         ...result,
@@ -313,7 +324,9 @@ export default function ProductDetailsPage() {
       };
 
       setProduct(normalizedProduct);
-      setActiveMedia(sortedMedia[0] || null);
+      setActiveMedia(
+        sortedMedia.find((item) => item.isPrimary) || sortedMedia[0] || null,
+      );
     } catch (err) {
       console.error("Product fetch error:", err);
 
@@ -349,9 +362,13 @@ export default function ProductDetailsPage() {
     [product],
   );
 
-  const rating = product?.averageRating ?? product?.rating ?? null;
+  const reviewCount = product?.ratingCount ?? 0;
 
-  const reviewCount = product?.reviewCount ?? product?.totalReviews ?? 0;
+  const rating = reviewCount > 0 ? Number(product?.ratingAverage ?? 0) : null;
+
+  const price = Number(product?.price ?? 0);
+  const compareAtPrice = Number(product?.compareAtPrice ?? 0);
+  const hasDiscount = compareAtPrice > price;
 
   const stock = product?.stock ?? 0;
 
@@ -526,7 +543,7 @@ export default function ProductDetailsPage() {
                           ? "border-primary"
                           : "border-transparent hover:border-muted-foreground"
                       }`}
-                      aria-label={`View ${media.type.toLowerCase()}`}
+                      aria-label={`View ${getMediaType(media).toLowerCase()}`}
                     >
                       {media.type === "VIDEO" ? (
                         <div className="flex h-full items-center justify-center">
@@ -610,26 +627,19 @@ export default function ProductDetailsPage() {
                   {formatPrice(product.price)}
                 </span>
 
-                {product.compareAtPrice &&
-                  Number(product.compareAtPrice) > Number(product.price) && (
-                    <span className="text-lg text-muted-foreground line-through">
-                      {formatPrice(product.compareAtPrice)}
-                    </span>
-                  )}
+                {hasDiscount && (
+                  <span className="text-lg text-muted-foreground line-through">
+                    {formatPrice(compareAtPrice)}
+                  </span>
+                )}
               </div>
 
-              {product.compareAtPrice &&
-                Number(product.compareAtPrice) > Number(product.price) && (
-                  <Badge variant="secondary">
-                    {Math.round(
-                      ((Number(product.compareAtPrice) -
-                        Number(product.price)) /
-                        Number(product.compareAtPrice)) *
-                        100,
-                    )}
-                    % discount
-                  </Badge>
-                )}
+              {hasDiscount && (
+                <Badge variant="secondary">
+                  {Math.round(((compareAtPrice - price) / compareAtPrice) * 100)}%
+                  discount
+                </Badge>
+              )}
             </div>
 
             <Separator />
@@ -671,6 +681,10 @@ export default function ProductDetailsPage() {
               <Separator />
 
               <InfoRow label="Brand" value={getRelationName(product.brand)} />
+
+              <Separator />
+
+              <InfoRow label="Model" value={product.model || "Not assigned"} />
 
               <Separator />
 
@@ -727,7 +741,11 @@ export default function ProductDetailsPage() {
 
         <StatCard
           title="Total sales"
-          value={String(product.totalSales ?? 0)}
+          value={
+            product.totalSales != null
+              ? String(product.totalSales)
+              : "Not available"
+          }
           description="Recorded product sales"
           icon={ShoppingBag}
         />
@@ -815,6 +833,13 @@ export default function ProductDetailsPage() {
               />
 
               <InfoRow label="Brand" value={getRelationName(product.brand)} />
+
+              <InfoRow label="Model" value={product.model || "Not assigned"} />
+
+              <InfoRow
+                label="Alternative names"
+                value={product.altName?.join(", ") || "Not set"}
+              />
 
               <InfoRow
                 label="Selling price"
@@ -1136,23 +1161,24 @@ export default function ProductDetailsPage() {
               Copy public link
             </Button>
 
-            <Button >
-  <Link href={`/dashboard/products/${id}/edit`}>
-    <Edit className="mr-2 h-4 w-4" />
-    Edit
-  </Link>
-</Button>
+            <Button
+              onClick={() => router.push(`/dashboard/products/${id}/edit`)}
+            >
+              <Edit className="mr-2 h-4 w-4" />
+              Edit
+            </Button>
 
-<Button
-  variant="destructive"
-  onClick={() => setDeleteDialogProduct(product)}
-  disabled={isDeleted}
->
-  <Trash2 className="mr-2 h-4 w-4" />
-  Delete
-</Button>
+            <Button
+              variant="destructive"
+              onClick={() => setDeleteDialogProduct(product)}
+              disabled={isDeleted}
+            >
+              <Trash2 className="mr-2 h-4 w-4" />
+              Delete
+            </Button>
+
             <DeleteProductDialog
-              product={deleteDialogProduct}
+              product={deleteDialogProduct as unknown as DeleteProduct | null}
               deleting={deleting}
               onClose={() => setDeleteDialogProduct(null)}
               onConfirm={handleDelete}
