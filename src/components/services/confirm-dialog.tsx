@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -12,7 +11,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-
 import { Button } from "@/components/ui/button";
 
 type Props = {
@@ -36,7 +34,6 @@ export function ConfirmDialog({
 
   async function confirm() {
     if (busy) return;
-
     setBusy(true);
 
     try {
@@ -53,31 +50,18 @@ export function ConfirmDialog({
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) {
-          onClose();
-        }
+        if (!next && !busy) onClose();
       }}
     >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-
-          <AlertDialogDescription>
-            {description}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
 
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>
-            Cancel
-          </AlertDialogCancel>
-
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={busy}
-            onClick={confirm}
-          >
+          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+          <Button type="button" variant="destructive" disabled={busy} onClick={confirm}>
             {busy ? "Please wait..." : confirmLabel}
           </Button>
         </AlertDialogFooter>

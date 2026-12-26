@@ -1,30 +1,35 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import toast from "react-hot-toast";
-import { ArrowLeft, ArrowRight, ImagePlus, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Star, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import * as serviceApi from "@/services/service.service";
 import type { MediaLink } from "@/types/servicetype";
 import { ConfirmDialog } from "./confirm-dialog";
-
-const TYPES = ["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"];
-const MAX_FILES = 10;
+import { DropZone, moveItem, useDragSort, validateFiles } from "./drop-zone";
+import { showError } from "./service-fields";
 
 type Props = {
   serviceId: string;
   variantId?: string;
-  media: MediaLink[];
+  media?: (MediaLink | null)[] | null;
   onChanged: () => Promise<void>;
 };
 
 export function MediaManager({ serviceId, variantId, media, onChanged }: Props) {
-  const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<MediaLink | null>(null);
-  const main = serviceApi.mainMedia(media);
+  // New order shown immediately, while the server is saving it.
+  const [order, setOrder] = useState<string[] | null>(null);
+
+  const saved = (media ?? []).filter((m): m is MediaLink => !!m);
+  const links = order
+    ? [...saved].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+    : saved;
+  const main = serviceApi.mainMedia(links);
 
   async function run(action: () => Promise<void>, success: string) {
     setBusy(true);
@@ -33,68 +38,79 @@ export function MediaManager({ serviceId, variantId, media, onChanged }: Props) 
       toast.success(success);
       await onChanged();
     } catch (error) {
-      // API errors are already shown by the interceptor; show S3 / network ones here
-      if (!(error as { isAxiosError?: boolean }).isAxiosError) toast.error((error as Error).message);
+      showError(error, "Media action failed.");
     } finally {
+      setOrder(null);
       setBusy(false);
     }
   }
 
-  function upload(list: FileList | null) {
-    const files = Array.from(list ?? []);
-    if (input.current) input.current.value = "";
-    if (!files.length) return;
-    if (media.length + files.length > MAX_FILES) return void toast.error(`Maximum ${MAX_FILES} files`);
-
-    for (const file of files) {
-      if (!TYPES.includes(file.type)) return void toast.error(`${file.name}: file type not allowed`);
-      const limit = file.type.startsWith("video/") ? serviceApi.VIDEO_MAX_BYTES : serviceApi.IMAGE_MAX_BYTES;
-      if (file.size > limit) return void toast.error(`${file.name} is too large`);
-    }
+  function upload(files: File[]) {
+    if (!validateFiles(files, links.length)) return;
     run(() => serviceApi.uploadMedia(serviceId, files, variantId), "Uploaded");
   }
 
   function move(from: number, to: number) {
-    const ids = media.map((m) => m.id);
-    const [moved] = ids.splice(from, 1);
-    ids.splice(to, 0, moved);
+    const ids = moveItem(links.map((m) => m.id), from, to);
+    setOrder(ids);
     run(() => serviceApi.reorderMedia(serviceId, ids, variantId), "Order saved");
   }
 
+  const { dragProps, dragClass } = useDragSort(move, busy);
+
   return (
     <div className="space-y-3">
-      <input ref={input} type="file" multiple hidden accept={TYPES.join(",")} onChange={(e) => upload(e.target.files)} />
-      <Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
-        <ImagePlus className="mr-2 size-4" />
-        {busy ? "Working…" : "Upload images / video"}
-      </Button>
+      <DropZone onFiles={upload} disabled={busy} busy={busy} />
 
-      {media.length === 0 && <p className="text-muted-foreground text-sm">No images yet.</p>}
+      {links.length > 1 && (
+        <p className="text-xs text-muted-foreground">
+          Drag to change position. The new order is saved automatically.
+        </p>
+      )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        {media.map((link, i) => (
-          <div key={link.id} className="space-y-1 rounded-lg border p-2">
+        {links.map((link, i) => (
+          <div
+            key={link.id}
+            {...dragProps(i)}
+            className={`cursor-grab space-y-1 rounded-lg border p-2 active:cursor-grabbing ${dragClass(i)}`}
+          >
             <div className="relative">
-              {link.media.type === "VIDEO" ? (
-                <video src={serviceApi.mediaUrl(link)} controls className="aspect-square w-full rounded-md object-cover" />
+              {link.media?.type === "VIDEO" ? (
+                <video
+                  src={serviceApi.mediaUrl(link)}
+                  controls
+                  draggable={false}
+                  className="aspect-square w-full rounded-md object-cover"
+                />
               ) : (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={serviceApi.mediaUrl(link)} alt={link.media.altText ?? ""} className="aspect-square w-full rounded-md object-cover" />
+                <img
+                  src={serviceApi.mediaUrl(link)}
+                  alt={link.media?.altText ?? ""}
+                  draggable={false}
+                  className="aspect-square w-full rounded-md object-cover"
+                />
               )}
-              {main?.id === link.id && <Badge className="absolute top-1 left-1">Main</Badge>}
+              {main?.id === link.id && <Badge className="absolute left-1 top-1">Main</Badge>}
             </div>
+
             <div className="flex justify-between">
-              <Button type="button" size="icon" variant="ghost" aria-label="Move left" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>
+              <Button type="button" size="icon" variant="ghost" aria-label="Move left"
+                disabled={busy || i === 0} onClick={() => move(i, i - 1)}>
                 <ArrowLeft className="size-4" />
               </Button>
               <Button type="button" size="icon" variant="ghost" aria-label="Set as main image"
-                disabled={busy || main?.id === link.id || link.media.type !== "IMAGE"} onClick={() => move(i, 0)}>
+                disabled={busy || main?.id === link.id || link.media?.type !== "IMAGE"}
+                onClick={() => move(i, 0)}>
                 <Star className="size-4" />
               </Button>
-              <Button type="button" size="icon" variant="ghost" aria-label="Delete" disabled={busy} onClick={() => setRemoving(link)}>
-                <Trash2 className="text-destructive size-4" />
+              <Button type="button" size="icon" variant="ghost" aria-label="Delete"
+                disabled={busy} onClick={() => setRemoving(link)}>
+                <Trash2 className="size-4 text-destructive" />
               </Button>
-              <Button type="button" size="icon" variant="ghost" aria-label="Move right" disabled={busy || i === media.length - 1} onClick={() => move(i, i + 1)}>
+              <Button type="button" size="icon" variant="ghost" aria-label="Move right"
+                disabled={busy || i === links.length - 1} onClick={() => move(i, i + 1)}>
                 <ArrowRight className="size-4" />
               </Button>
             </div>
@@ -109,7 +125,8 @@ export function MediaManager({ serviceId, variantId, media, onChanged }: Props) 
         confirmLabel="Delete"
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
-          await serviceApi.deleteMedia(serviceId, removing!.id, variantId);
+          if (!removing) return;
+          await serviceApi.deleteMedia(serviceId, removing.id, variantId);
           await onChanged();
         }}
       />

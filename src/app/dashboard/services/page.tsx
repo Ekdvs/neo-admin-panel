@@ -1,24 +1,32 @@
-
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import toast from "react-hot-toast";
 import {
-  AlertCircle,
-  Pencil,
-  Plus,
-  Scissors,
-  Trash2,
-} from "lucide-react";
+  Fragment,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Eye, Pencil, Scissors, Trash2 } from "lucide-react";
 
-import { ConfirmDialog } from "@/components/services/confirm-dialog";
-import { ServiceDialog } from "@/components/services/service-dialog";
-
+import { DeleteServiceDialog } from "@/components/services/delete-service-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "@/components/ui/pagination";
 import {
   Select,
   SelectContent,
@@ -26,10 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-
 import {
   Table,
   TableBody,
@@ -38,9 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
 import * as serviceApi from "@/services/service.service";
-
 import {
   SERVICE_CATEGORIES,
   type Service,
@@ -48,236 +51,169 @@ import {
   type ServiceList,
 } from "@/types/servicetype";
 
-const LIMIT = 10;
+const BASE = "/dashboard/services";
 
-export default function ServicePage() {
+function ServicesPage() {
+  const router = useRouter();
+  const params = useSearchParams();
+
+  const page = Math.max(1, Math.floor(Number(params.get("pageNumber")) || 1));
+  const pageSize = Math.max(1, Math.floor(Number(params.get("pageSize")) || 10));
+  const query = params.get("search") ?? "";
+  const category = (params.get("category") ?? "ALL") as ServiceCategory | "ALL";
+  const includeInactive = params.get("inactive") !== "false";
+
   const [data, setData] = useState<ServiceList | null>(null);
-
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const [page, setPage] = useState(1);
-
-  const [search, setSearch] = useState("");
-  const [query, setQuery] = useState("");
-
-  const [category, setCategory] = useState<ServiceCategory | "ALL">("ALL");
-
-  const [includeInactive, setIncludeInactive] = useState(true);
-
   const [version, setVersion] = useState(0);
-
-  const [target, setTarget] = useState<string | null>(null);
-
   const [removing, setRemoving] = useState<Service | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  // Refresh the service list.
-  const refresh = useCallback(() => {
-    setVersion((current) => current + 1);
-  }, []);
+  const updateParams = useCallback(
+    (changes: Record<string, string>) => {
+      const next = new URLSearchParams(window.location.search);
+      Object.entries(changes).forEach(([key, value]) => {
+        if (value) next.set(key, value);
+        else next.delete(key);
+      });
+      router.replace(`${BASE}?${next.toString()}`);
+    },
+    [router],
+  );
 
-  // Debounced search.
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setQuery(search.trim());
-      setPage(1);
-    }, 400);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  // Fetch services.
   useEffect(() => {
     let stale = false;
+    setLoading(true);
+    setError(null);
 
-    async function fetchServices() {
-      setLoading(true);
-      setError(null);
-
-      try {
-        const result = await serviceApi.getServices({
-          page,
-          limit: LIMIT,
-          search: query,
-          category:
-            category === "ALL" ? undefined : category,
-          includeInactive,
-        });
-
+    serviceApi
+      .getServices({
+        page,
+        limit: pageSize,
+        search: query,
+        category: category === "ALL" ? undefined : category,
+        includeInactive,
+      })
+      .then((result) => {
         if (stale) return;
+
+        const last = result.pagination.totalPages ?? 1;
+        if (page > last) {
+          updateParams({ pageNumber: String(last) });
+          return;
+        }
 
         setData(result);
-      } catch (err) {
-        if (stale) return;
-
-        console.error("Failed to load services:", err);
-
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to load services."
-        );
-      } finally {
+      })
+      .catch((err) => {
         if (!stale) {
-          setLoading(false);
+          setError(err instanceof Error ? err.message : "Unable to load services.");
         }
-      }
-    }
-
-    fetchServices();
+      })
+      .finally(() => {
+        if (!stale) setLoading(false);
+      });
 
     return () => {
       stale = true;
     };
-  }, [
-    page,
-    query,
-    category,
-    includeInactive,
-    version,
-  ]);
+  }, [page, pageSize, query, category, includeInactive, version, updateParams]);
 
-  // Only use valid service records.
-  const items = useMemo(() => {
-    if (!Array.isArray(data?.items)) {
-      return [];
-    }
+  const items = (data?.items ?? []).filter((s): s is Service => !!s);
+  const total = data?.pagination.total ?? 0;
+  const totalPages = total === 0 ? 0 : (data?.pagination.totalPages ?? 1);
 
-    return data.items.filter(
-      (service): service is Service =>
-        service !== null &&
-        typeof service === "object" &&
-        typeof service.id === "string" &&
-        service.id.length > 0
-    );
-  }, [data]);
-
-  const total = Math.max(
-    0,
-    Number(data?.pagination?.total) || 0
+  const visiblePages = Array.from({ length: totalPages }, (_, i) => i + 1).filter(
+    (p) => p === 1 || p === totalPages || Math.abs(p - page) <= 1,
   );
 
-  const totalPages = Math.max(
-    1,
-    Math.ceil(total / LIMIT)
-  );
+  function linkProps(target: number) {
+    const next = new URLSearchParams(params.toString());
+    next.set("pageNumber", String(target));
+    next.set("pageSize", String(pageSize));
+    const href = `${BASE}?${next.toString()}`;
 
-  // Open create dialog.
-  const handleCreate = () => {
-    setTarget("new");
-  };
+    return {
+      href,
+      onClick: (e: MouseEvent) => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        router.push(href);
+      },
+    };
+  }
 
-  // Open edit dialog.
-  const handleEdit = (service: Service) => {
-    if (!service?.id) {
-      toast.error("Invalid service selected.");
-      return;
-    }
-
-    setTarget(service.id);
-  };
-
-  // Open delete confirmation.
-  const handleDelete = (service: Service) => {
-    if (!service?.id) {
-      toast.error("Invalid service selected.");
-      return;
-    }
-
-    if (service.status === "DISCONTINUED") {
-      toast.error("This service is already discontinued.");
-      return;
-    }
-
-    setRemoving(service);
-  };
-
-  // Delete service safely.
-  const handleConfirmDelete = async () => {
-    const service = removing;
-
-    if (!service || !service.id) {
-      toast.error("No valid service selected.");
-      return;
-    }
-
-    if (deleting) return;
-
-    setDeleting(true);
-
-    try {
-      await serviceApi.deleteService(service.id);
-
-      toast.success("Service discontinued.");
-
-      setRemoving(null);
-
-      refresh();
-    } catch (err) {
-      console.error("Failed to discontinue service:", err);
-
-      toast.error(
-        err instanceof Error
-          ? err.message
-          : "Failed to discontinue service."
-      );
-
-      throw err;
-    } finally {
-      setDeleting(false);
-    }
-  };
+  const prevDisabled = page <= 1;
+  const nextDisabled = page >= totalPages;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-full w-full flex-col gap-5 overflow-x-hidden p-2 sm:p-4">
+      {/* Header */}
+      <div className="w-full rounded-xl border bg-background p-4 sm:p-6">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Services</h1>
+            <p className="text-sm text-muted-foreground">
+              Manage your services, variants, pricing and service details.
+            </p>
+          </div>
 
-      {/* Page header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold">
-            Services
-          </h1>
-
-          <p className="text-muted-foreground text-sm">
-            {total} services
-          </p>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="rounded-lg border bg-muted/30 px-4 py-2">
+              <p className="text-xs font-medium text-muted-foreground">Total Services</p>
+              <p className="text-xl font-bold">{total}</p>
+            </div>
+            <div className="rounded-lg border bg-muted/30 px-4 py-2">
+              <p className="text-xs font-medium text-muted-foreground">Current Page</p>
+              <p className="text-xl font-bold">
+                {totalPages === 0 ? "0 / 0" : `${page} / ${totalPages}`}
+              </p>
+            </div>
+            <Link
+              href={`${BASE}/add-service`}
+              className={buttonVariants({ className: "w-full gap-2 sm:w-auto" })}
+            >
+              <span className="text-lg">+</span>
+              Add Service
+            </Link>
+          </div>
         </div>
-
-        <Button onClick={handleCreate}>
-          <Plus className="mr-2 size-4" />
-          New service
-        </Button>
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3">
-
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-background p-4">
         <Input
           className="max-w-xs"
           placeholder="Search services..."
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          defaultValue={query}
+          onChange={(e) => {
+            const value = e.target.value.trim();
+            clearTimeout(timer.current);
+            timer.current = setTimeout(
+              () => updateParams({ search: value, pageNumber: "1" }),
+              400,
+            );
+          }}
         />
 
         <Select
           value={category}
           onValueChange={(value) => {
             if (!value) return;
-
-            setCategory(value as ServiceCategory | "ALL");
-            setPage(1);
+            updateParams({
+              category: value === "ALL" ? "" : String(value),
+              pageNumber: "1",
+            });
           }}
         >
           <SelectTrigger className="w-44">
-            <SelectValue placeholder="Select category" />
+            <SelectValue />
           </SelectTrigger>
-
           <SelectContent>
-            <SelectItem value="ALL">
-              ALL
-            </SelectItem>
-
+            <SelectItem value="ALL">ALL</SelectItem>
             {SERVICE_CATEGORIES.map((item) => (
               <SelectItem key={item} value={item}>
                 {item}
@@ -290,246 +226,174 @@ export default function ServicePage() {
           <Switch
             id="inactive"
             checked={includeInactive}
-            onCheckedChange={(value) => {
-              setIncludeInactive(value);
-              setPage(1);
-            }}
+            onCheckedChange={(on) =>
+              updateParams({ inactive: on ? "" : "false", pageNumber: "1" })
+            }
           />
-
-          <Label htmlFor="inactive">
-            Show inactive
-          </Label>
+          <Label htmlFor="inactive">Show inactive</Label>
         </div>
       </div>
 
-      {/* Error state */}
       {error && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="size-5 text-destructive" />
-
-            <div>
-              <p className="font-medium text-sm">
-                Unable to load services
-              </p>
-
-              <p className="text-muted-foreground text-xs">
-                {error}
-              </p>
-            </div>
-          </div>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={refresh}
-          >
+          <p className="text-sm">{error}</p>
+          <Button size="sm" variant="outline" onClick={() => setVersion((v) => v + 1)}>
             Retry
           </Button>
         </div>
       )}
 
-      {/* Services table */}
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Service</TableHead>
-              <TableHead>Category</TableHead>
-              <TableHead>Price</TableHead>
-              <TableHead>Duration</TableHead>
-              <TableHead>Variants</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead className="text-right">
-                Actions
-              </TableHead>
+      {/* Table */}
+      <div className="w-full max-w-full overflow-x-auto rounded-lg border bg-background">
+        <Table className="min-w-[900px]">
+          <TableHeader className="bg-muted/50">
+            <TableRow className="hover:bg-muted/50">
+              {["", "Name", "Category", "Price", "Duration", "Variants", "Status", "Actions"].map(
+                (head, i) => (
+                  <TableHead key={i} className="text-xs font-semibold uppercase tracking-wide">
+                    {head}
+                  </TableHead>
+                ),
+              )}
             </TableRow>
           </TableHeader>
 
           <TableBody>
-
-            {/* Loading skeleton */}
-            {loading && !data && (
-              Array.from({ length: 5 }).map((_, index) => (
-                <TableRow key={`skeleton-${index}`}>
-                  <TableCell colSpan={7}>
-                    <Skeleton className="h-12 w-full" />
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-
-            {/* Empty state */}
-            {!loading && !error && items.length === 0 && (
+            {loading ? (
               <TableRow>
-                <TableCell
-                  colSpan={7}
-                  className="h-32 text-center"
-                >
-                  <div className="flex flex-col items-center gap-2">
-                    <Scissors className="size-8 text-muted-foreground" />
-
-                    <p className="font-medium">
-                      No services found.
-                    </p>
-
-                    <p className="text-muted-foreground text-sm">
-                      Try changing your search or filters.
-                    </p>
-                  </div>
+                <TableCell colSpan={8} className="h-32 text-center">
+                  Loading...
                 </TableCell>
               </TableRow>
-            )}
+            ) : items.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={8} className="h-32 text-center text-muted-foreground">
+                  No services found.
+                </TableCell>
+              </TableRow>
+            ) : (
+              items.map((service) => {
+                const imageUrl = serviceApi.mediaUrl(serviceApi.mainMedia(service.media));
 
-            {/* Service records */}
-            {items.map((service) => {
-              const image = serviceApi.mainMedia(service.media);
-
-              const imageUrl = serviceApi.mediaUrl(image);
-
-              const variants = Array.isArray(service.variants)
-                ? service.variants.filter(
-                    (variant) =>
-                      variant !== null &&
-                      typeof variant === "object" &&
-                      Boolean(variant.id)
-                  )
-                : [];
-
-              return (
-                <TableRow key={service.id}>
-
-                  {/* Service name and image */}
-                  <TableCell>
-                    <div className="flex items-center gap-3">
-
+                return (
+                  <TableRow key={service.id}>
+                    <TableCell className="w-20">
                       {imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={imageUrl}
-                          alt={image?.media?.altText || service.name || "Service"}
-                          className="size-10 rounded-md object-cover"
+                          alt={service.name}
+                          className="size-12 rounded-md object-cover"
                         />
                       ) : (
-                        <div className="bg-muted flex size-10 items-center justify-center rounded-md">
+                        <div className="flex size-12 items-center justify-center rounded-md bg-muted">
                           <Scissors className="size-4" />
                         </div>
                       )}
+                    </TableCell>
 
-                      <span className="font-medium">
-                        {service.name || "Unnamed service"}
-                      </span>
-                    </div>
-                  </TableCell>
+                    <TableCell className="font-medium">
+                      <Link href={`${BASE}/${service.id}`} className="hover:underline">
+                        {service.name}
+                      </Link>
+                    </TableCell>
+                    <TableCell>{service.category}</TableCell>
+                    <TableCell>Rs. {Number(service.price || 0).toLocaleString()}</TableCell>
+                    <TableCell>{service.estimatedDuration} min</TableCell>
+                    <TableCell>{service.variants?.filter(Boolean).length ?? 0}</TableCell>
 
-                  <TableCell>
-                    {service.category || "OTHER"}
-                  </TableCell>
+                    <TableCell>
+                      <Badge variant={service.status === "ACTIVE" ? "default" : "secondary"}>
+                        {service.status}
+                      </Badge>
+                    </TableCell>
 
-                  <TableCell>
-                    Rs. {Number(service.price || 0).toLocaleString()}
-                  </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <Link
+                        href={`${BASE}/${service.id}`}
+                        aria-label="View service"
+                        className={buttonVariants({ variant: "ghost", size: "icon" })}
+                      >
+                        <Eye className="size-4" />
+                      </Link>
 
-                  <TableCell>
-                    {Number(service.estimatedDuration) || 0} min
-                  </TableCell>
+                      <Link
+                        href={`${BASE}/${service.id}/edit`}
+                        aria-label="Edit service"
+                        className={buttonVariants({ variant: "ghost", size: "icon" })}
+                      >
+                        <Pencil className="size-4" />
+                      </Link>
 
-                  <TableCell>
-                    {variants.length}
-                  </TableCell>
-
-                  <TableCell>
-                    <Badge
-                      variant={
-                        service.status === "ACTIVE"
-                          ? "default"
-                          : "secondary"
-                      }
-                    >
-                      {service.status || "INACTIVE"}
-                    </Badge>
-                  </TableCell>
-
-                  {/* Actions */}
-                  <TableCell className="text-right whitespace-nowrap">
-
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label="Edit service"
-                      onClick={() => handleEdit(service)}
-                    >
-                      <Pencil className="size-4" />
-                    </Button>
-
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label="Delete service"
-                      disabled={
-                        service.status === "DISCONTINUED"
-                      }
-                      onClick={() => handleDelete(service)}
-                    >
-                      <Trash2 className="text-destructive size-4" />
-                    </Button>
-
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label="Delete service"
+                        disabled={service.status === "DISCONTINUED"}
+                        onClick={() => setRemoving(service)}
+                      >
+                        <Trash2 className="size-4 text-destructive" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })
+            )}
           </TableBody>
         </Table>
       </div>
 
       {/* Pagination */}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <Pagination>
+        <PaginationContent>
+          <PaginationItem>
+            <PaginationPrevious
+              {...linkProps(Math.max(1, page - 1))}
+              aria-disabled={prevDisabled}
+              tabIndex={prevDisabled ? -1 : undefined}
+              className={prevDisabled ? "pointer-events-none opacity-50" : undefined}
+            />
+          </PaginationItem>
 
-        <span className="text-muted-foreground text-sm">
-          Page {page} of {totalPages}
-        </span>
+          {visiblePages.map((p, i) => (
+            <Fragment key={p}>
+              {i > 0 && p - visiblePages[i - 1] > 1 && (
+                <PaginationItem>
+                  <PaginationEllipsis />
+                </PaginationItem>
+              )}
+              <PaginationItem>
+                <PaginationLink {...linkProps(p)} isActive={p === page}>
+                  {p}
+                </PaginationLink>
+              </PaginationItem>
+            </Fragment>
+          ))}
 
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page <= 1 || loading}
-          onClick={() => setPage((current) => Math.max(1, current - 1))}
-        >
-          Previous
-        </Button>
+          <PaginationItem>
+            <PaginationNext
+              {...linkProps(Math.min(Math.max(1, totalPages), page + 1))}
+              aria-disabled={nextDisabled}
+              tabIndex={nextDisabled ? -1 : undefined}
+              className={nextDisabled ? "pointer-events-none opacity-50" : undefined}
+            />
+          </PaginationItem>
+        </PaginationContent>
+      </Pagination>
 
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={page >= totalPages || loading}
-          onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
-        >
-          Next
-        </Button>
-      </div>
-
-      {/* Create / Edit dialog */}
-      <ServiceDialog
-        target={target}
-        onTargetChange={setTarget}
-        onSaved={refresh}
+      <DeleteServiceDialog
+        service={removing}
+        onClose={() => setRemoving(null)}
+        onDeleted={() => setVersion((v) => v + 1)}
       />
-
-      {/* Delete confirmation */}
-      <ConfirmDialog
-        open={Boolean(removing)}
-        title={`Delete ${removing?.name ?? "service"}?`}
-        description="It will be marked discontinued. Past appointments keep their history."
-        confirmLabel="Delete"
-        onClose={() => {
-          if (!deleting) {
-            setRemoving(null);
-          }
-        }}
-        onConfirm={handleConfirmDelete}
-      />
-
     </div>
+  );
+}
+
+export default function ServicesPageWrapper() {
+  return (
+    <Suspense fallback={<h1>Loading...</h1>}>
+      <ServicesPage />
+    </Suspense>
   );
 }
